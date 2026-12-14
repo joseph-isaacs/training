@@ -49,6 +49,35 @@ python curriculum.py ./corpus --small-reads --cache-mib 8 --repeats 3 --output s
 python curriculum.py ./corpus --small-reads --cache-mib 32 --repeats 3 --output small-32.jsonl
 ```
 
+### Native segment cache versus mapped views
+
+We also ran the same prepared scan with `memory_map=False` and a fresh
+`vx.SegmentCache` per trial. This disables the Python view cache so that
+views cannot keep evicted segments alive. Each request still builds a
+NumPy view from the split, even when the native segment is cached.
+
+| Cache budget | Native segment cache, µs/step | Final segment entries | mmap with cached views, µs/step |
+|---|---:|---:|---:|
+| 8 MiB | 843.3 | 7 | 266.7 |
+| 32 MiB | 316.7 | 31 | 100.6 |
+| 33 MiB | 287.5 | 33 | — |
+
+At 33 MiB, the cache held 33,560,560 bytes, just 6,128 bytes over 32 MiB.
+The entries include metadata. Entry counts measure final occupancy. A separate mmap control without cached views took 281.7 µs/step.
+The native cache and mmap both benefit from a warm OS page cache.
+
+[Native segment and mmap control trials](segment-cache-results.jsonl)
+use the same input tensor hashes and validation losses as the original
+benchmark. Reproduce the native trials and the zero-view-cache control
+with the following commands. The last command also runs Parquet.
+
+```bash
+for size in 8 32 33; do
+  python curriculum.py ./corpus --segment-cache --cache-mib "$size" --repeats 3 --output "segments-$size.jsonl"
+done
+python curriculum.py ./corpus --small-reads --cache-mib 0 --repeats 3 --output no-views.jsonl
+```
+
 ## Original indexed scan
 
 **The fetch window changed the winner.** For one step at a time, plain

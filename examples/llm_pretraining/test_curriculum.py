@@ -33,7 +33,7 @@ def corpus(tmp_path_factory, request):
         return data, dict(index)
 
 
-@pytest.mark.parametrize("name", sorted({name for name, _ in RUNS + SMALL_READS}))
+@pytest.mark.parametrize("name", sorted({name for name, _ in RUNS + SMALL_READS} | {"vortex-segments"}))
 def test_duplicates_across_groups_and_partial_tail(corpus, name):
     root, index = corpus
     got = open_loader(root, name)(np.array([300, 10, 132, 10, 0]))
@@ -42,7 +42,7 @@ def test_duplicates_across_groups_and_partial_tail(corpus, name):
     assert bytes(index["validation"][1, 0, :4]) == b"0001"
 
 
-@pytest.mark.parametrize("name,window", RUNS + BATCHED_CONTROLS + [("vortex-splits", 1)])
+@pytest.mark.parametrize("name,window", RUNS + BATCHED_CONTROLS + [("vortex-splits", 1), ("vortex-segments", 1)])
 def test_identical_batches_across_windows(corpus, tmp_path, name, window):
     root, index = corpus
 
@@ -81,15 +81,22 @@ def test_policy_responds_to_validation_loss():
     assert context == 256
 
 
-def test_split_loader_crosses_boundaries_and_evicts(tmp_path):
+@pytest.mark.parametrize("name", ["vortex-splits", "vortex-segments"])
+def test_split_loader_crosses_boundaries_and_evicts(tmp_path, name):
     rows = 2 * 8192 + 13
     values = np.random.default_rng(43).integers(256, size=(rows, SPAN), dtype=np.uint8)
     tokens = pa.FixedSizeListArray.from_arrays(pa.array(values.ravel()), SPAN)
     vx.io.write(pa.table({"tokens": tokens}), str(tmp_path / "tokens.vortex"))
-    loader = open_loader(tmp_path, "vortex-splits", cache_mib=1)
-    assert loader.read.cache_info().currsize == 0
+    mapped = name == "vortex-splits"
+    budget = 1 if mapped else 2
+    loader = open_loader(tmp_path, name, cache_mib=budget)
+    if mapped:
+        assert loader.read.cache_info().currsize == 0
     edge = loader.splits[0][1]
     ids = np.array([edge, edge - 1, rows - 1, edge, 0, rows - 1])
     np.testing.assert_array_equal(loader(ids), values[ids])
-    assert loader.read.cache_info().currsize == 1
+    if mapped:
+        assert loader.read.cache_info().currsize == 1
+    else:
+        assert 0 < loader.cache.size_bytes <= budget << 20
     np.testing.assert_array_equal(loader(ids[::-1]), values[ids[::-1]])

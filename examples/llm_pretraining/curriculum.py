@@ -97,7 +97,12 @@ def train(root, name, window, index, tmp, cache_mib=8):
                 sequential_s=sequential,
             )
         )
+    cache_stats = {}
+    if name == "vortex-segments":
+        cache = dataset.read.cache
+        cache_stats = dict(segment_bytes=cache.size_bytes, segment_entries=cache.entry_count)
     return dict(
+        **cache_stats,
         loader=name,
         cache_mib=cache_mib,
         window=window,
@@ -135,6 +140,13 @@ def main():
     parser.add_argument("--repeats", type=int, default=3)
     suites = parser.add_mutually_exclusive_group()
     suites.add_argument(
+        "--segment-cache",
+        dest="runs",
+        action="store_const",
+        const=[("vortex-segments", 1)],
+        help="Run one-step Vortex reads with the native segment cache and no memory mapping",
+    )
+    suites.add_argument(
         "--small-reads",
         dest="runs",
         action="store_const",
@@ -150,7 +162,10 @@ def main():
     )
     parser.set_defaults(runs=RUNS)
     parser.add_argument(
-        "--cache-mib", type=int, default=8, help="Cache budget for decoded Parquet groups and Vortex split views"
+        "--cache-mib",
+        type=int,
+        default=8,
+        help="Cache budget for Parquet groups, Vortex split views or native segments",
     )
     parser.add_argument("--output", type=Path, default=Path("curriculum.jsonl"))
     args = parser.parse_args()

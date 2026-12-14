@@ -90,16 +90,20 @@ class VortexLoader:
 
 
 class VortexSplitLoader:
-    """Gather small batches from lazily opened, memory-mapped token splits."""
+    """Gather small batches from token splits using mapped views or the native segment cache."""
 
-    def __init__(self, path, cache_mib=8):
-        self.file = vx.open(str(path), memory_map=True)
+    def __init__(self, path, cache_mib=8, *, segment_cache=False):
+        if segment_cache:
+            # Each run owns a fresh cache and opens just this immutable file.
+            self.cache = vx.SegmentCache(cache_mib << 20)
+            self.file = vx.open(str(path), memory_map=False, segment_cache=self.cache, cache_key="tokens")
+        else:
+            self.file = vx.open(str(path), memory_map=True)
         self.splits = self.file.splits()
         self.ends = np.array([end for _, end in self.splits])
         scan = self.file.to_repeated_scan(vx.expr.column("tokens"))
         largest = max(end - start for start, end in self.splits) * SPAN
 
-        @lru_cache(maxsize=(cache_mib << 20) // largest)
         def read(bounds):
             # The prepared corpus has non-null, fixed-size lists of uint8.
             column = scan.execute(row_range=bounds).read_all().to_arrow_array()
@@ -107,7 +111,8 @@ class VortexSplitLoader:
             start = column.offset * SPAN
             return values[start : start + len(column) * SPAN].reshape(-1, SPAN)
 
-        self.read = read
+        # Avoid retaining views that would pin segments after eviction.
+        self.read = read if segment_cache else lru_cache(maxsize=(cache_mib << 20) // largest)(read)
 
     def __call__(self, ids):
         result = np.empty((len(ids), SPAN), dtype=np.uint8)
@@ -142,8 +147,8 @@ class ParquetLoader:
 
 
 def open_loader(root, name, cache_mib=8):
-    if name == "vortex-splits":
-        return VortexSplitLoader(root / "tokens.vortex", cache_mib)
+    if name in ("vortex-splits", "vortex-segments"):
+        return VortexSplitLoader(root / "tokens.vortex", cache_mib, segment_cache=name == "vortex-segments")
     if name == "vortex":
         return VortexLoader(root / "tokens.vortex")
     if name in ("parquet", "prepacked"):
