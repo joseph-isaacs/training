@@ -1,0 +1,126 @@
+# Changing the training mixture every 100 steps
+
+**The fetch window changed the winner.** For one step at a time, plain
+Parquet took 355 µs versus 525 µs for Vortex. With one fetch per 100-step
+policy, Vortex took 14.5 µs per step, **10.2× faster** than plain Parquet
+and **18.2× faster** than Zstd Parquet for input loading. This comparison
+includes the Python loaders and their different physical representations.
+
+![Time to load inputs with one-step and 100-step windows](curriculum.svg)
+
+**Training throughput was similar.** The 100-step Vortex runs ranged from
+46.9k to 50.5k tokens/s, overlapping both Parquet variants. The median
+advantage over plain Parquet was 0.6%. Compute dominated this small CPU
+training run.
+
+| Backend | Load µs/step, fetch 1 | Load µs/step, fetch 100 | Train tokens/s, fetch 1 | Train tokens/s, fetch 100 |
+|---|---:|---:|---:|---:|
+| Vortex | 524.7 | 14.5 | 47,505 | 48,766 |
+| Parquet plain | 355.0 | 148.3 | 48,078 | 48,486 |
+| Parquet Zstd | 458.5 | 264.6 | 47,863 | 47,539 |
+| Prepacked Parquet including rebuild | — | 270.6 | — | 48,575 |
+| LanceDB | 1,037.3 | 94.3 | 47,284 | 50,138 |
+| MosaicML MDS | 305.3 | 131.5 | 48,829 | 49,853 |
+| Dense mmap | 92.9 | 8.9 | 49,037 | 50,602 |
+
+Reading and tensorizing an already packed Parquet window took **5.25 µs**
+per step. The full cost above includes selecting and repacking when the
+policy changes. Different access patterns answer different questions.
+
+Medians of three trials on an Apple M3 Max with 96 GB RAM, macOS 27.0,
+Python 3.12.11 and local storage. The source was a FineWeb shard
+(`002_00000.vortex`, 1,046,629 rows). We prepared 262,144 training spans.
+Token files were 32.0 MiB for Vortex, 32.2 MiB for plain Parquet and
+18.0 MiB for Zstd Parquet, plus a shared 2.3 MiB index. This fits in RAM.
+Results do not establish performance on object storage, GPUs, a full-size
+corpus or longer subword-tokenized documents.
+
+All 39 runs produced the same SHA-256 over input tensors and the same
+validation losses. The mean held-out loss fell from 5.563 to 3.027, 2.820
+and 2.760 after each 100-step interval. The short-document sampling
+probability changed from 49.82% to 49.33% to 50.04%. The changes in
+quality threshold and context length were larger than the weight shifts.
+[Raw timings, policies, hashes and losses](curriculum-results.jsonl)
+
+## Reproduce the experiment
+
+Run from `examples/llm_pretraining` with a local FineWeb shard containing
+`text`, `language_score` and `token_count`. Use a new output directory for
+preparation. The training runs reuse those files.
+
+```bash
+uv venv --python 3.12 .venv-curriculum
+source .venv-curriculum/bin/activate
+uv pip install -r curriculum-requirements.txt pytest
+python -m pytest -q test_curriculum.py
+
+python curriculum.py ./corpus --source /path/to/002_00000.vortex \
+  --rows 262144 --repeats 3 --output main.jsonl
+python curriculum.py ./corpus --batched-controls --repeats 3 --output controls.jsonl
+```
+
+A local `.parquet` shard also works as the input to preparation. Omit
+`--source` to reuse an existing prepared directory. Both runs train the
+same model from scratch for each trial. They shuffle the order of the
+loaders within each repeat. The second command runs the three additional
+100-step controls. Each output file must be new.
+
+## Loading a batch
+
+```python
+from pathlib import Path
+import numpy as np
+from curriculum_loaders import CurriculumDataset, VortexLoader
+
+root = Path("corpus")
+with np.load(root / "index.npz") as index:
+    dataset = CurriculumDataset(
+        VortexLoader(root / "tokens.vortex"), index["quality"], index["strata"], seed=1234
+    )
+
+batches = (
+    dataset.filter(threshold=0.94)
+    .sample(weights=[0.45, 0.55], steps=100)
+    .pack(context_length=256)
+    .to_torch()
+)
+assert batches.shape == (100, 4, 256)
+```
+
+This API lives in the example. Every backend filters the same in-memory
+metadata index and samples with replacement. Vortex reads the sorted,
+unique row IDs with a single indexed scan and restores draw order and
+duplicates. A window of 100 amortizes one request over 800 spans without
+looking past the next policy change.
+
+## Workload
+
+- Each training document contributes its first 128 UTF-8 bytes as token
+  IDs. Documents shorter than that are skipped. A step concatenates eight
+  sampled spans without separators and reshapes them into 1,024 input
+  tokens. Longer contexts can cross document boundaries.
+- FineWeb language confidence serves as a quality proxy. The two strata
+  are documents below and at least 400 source tokens long. The first 16
+  eligible documents per stratum are reserved for validation.
+- A fresh copy of the example's tiny GPT (4 layers, 4 heads, width 128)
+  trains with AdamW at 0.001, seed 1234 and two PyTorch CPU threads.
+  The model predicts the next byte within each sequence. Validation
+  always uses 128-byte sequences. At steps 0, 100 and 200, the softmax
+  of the two held-out losses sets the sampling probabilities. The
+  scheduled quality cutoffs are 0.90, 0.94 and 0.96, reduced by 0.03 if
+  mean validation loss rose. Context lengths are 128, 256 and 512.
+- For random-access Parquet, PyArrow memory maps the file, reuses its
+  footer, sorts draws by row group and caches 512 decoded groups (8 MiB).
+  Each group has 128 fixed-size binary rows. We measure both plain and
+  Zstd pages with dictionaries disabled. Vortex and LanceDB use fixed-size
+  lists of uint8. LanceDB uses ordered offset takes, MosaicML uses local
+  MDS shards via LocalDataset, and NumPy maps a dense uint8 matrix.
+- Prepacked Parquet gathers the next 100 steps from Zstd Parquet, writes
+  a sequential file at the current context length, then reads it into
+  Torch. This measures the cost of adapting the packs. The separate
+  sequential time assumes that the packs are already available.
+- Load time includes filtering, drawing, fetching, packing and conversion
+  to CPU tensors. Training time adds forward, backward and optimizer steps.
+  Both exclude initial conversion, opening the stores, model construction,
+  validation, policy calculation and hashing. There is no overlap between
+  loading and compute. The benchmark leaves OS caches intact.

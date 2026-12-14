@@ -11,6 +11,7 @@ Numbers and the write-up are in the blog post.
 
 | File | Purpose |
 |---|---|
+| [Adaptive curriculum](CURRICULUM.md) | Vortex, Parquet, LanceDB, MosaicML and mmap with a new sampling policy every 100 steps |
 | `ingest.py` | FineWeb-Edu (or a synthetic corpus) -> Lance table |
 | `curate.py` | SQL EDA, full-text index, exact-dedup flag as a new column |
 | `tokenize_data.py` | Token ids + counts as new columns (single process) |

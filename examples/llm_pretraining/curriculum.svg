@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="392" viewBox="0 0 920 392">
+<title>Time to load each training step</title>
+<desc>Plain Parquet is fastest for single requests. Vortex is fastest for requests spanning the full 100-step policy.</desc>
+<rect width="920" height="392" fill="#f7f9fc" rx="12"/>
+<g font-family="system-ui, sans-serif" fill="#182a40">
+<text x="30" y="38" font-size="23" font-weight="700">Input time per training step</text>
+<text x="30" y="64" font-size="15">Microseconds per 1,024 tokens · lower is better · bars show medians, whiskers span three trials</text>
+<text x="28" y="112" font-size="18" font-weight="650">Fetch one step</text>
+<path d="M154.0 132 V309" stroke="#d2dbe7"/><text x="154.0" y="328" font-size="13" text-anchor="middle">0</text>
+<path d="M232.0 132 V309" stroke="#d2dbe7"/><text x="232.0" y="328" font-size="13" text-anchor="middle">200</text>
+<path d="M310.0 132 V309" stroke="#d2dbe7"/><text x="310.0" y="328" font-size="13" text-anchor="middle">400</text>
+<path d="M388.0 132 V309" stroke="#d2dbe7"/><text x="388.0" y="328" font-size="13" text-anchor="middle">600</text>
+<text x="28" y="163" font-size="15">Vortex</text><rect x="154" y="143" width="204.62340926751494" height="30" rx="2" fill="#6043bc"/><path d="M349.3126421198249 158H375.2258535437286 M349.3126421198249 152v12 M375.2258535437286 152v12" stroke="#13253b" stroke-width="1.5"/><text x="385.2258535437286" y="163" font-size="15" font-weight="600">524.7</text>
+<text x="28" y="222" font-size="15">Parquet plain</text><rect x="154" y="202" width="138.4506885893643" height="30" rx="2" fill="#14786f"/><path d="M282.1499380245805 217H309.28940353542566 M282.1499380245805 211v12 M309.28940353542566 211v12" stroke="#13253b" stroke-width="1.5"/><text x="319.28940353542566" y="222" font-size="15" font-weight="600">355.0</text>
+<text x="28" y="281" font-size="15">Parquet Zstd</text><rect x="154" y="261" width="178.8261060602963" height="30" rx="2" fill="#14786f"/><path d="M328.5382538996637 276H348.3464420735836 M328.5382538996637 270v12 M348.3464420735836 270v12" stroke="#13253b" stroke-width="1.5"/><text x="358.3464420735836" y="281" font-size="15" font-weight="600">458.5</text>
+<text x="480" y="112" font-size="18" font-weight="650">Fetch 100 steps</text>
+<path d="M606.0 132 V309" stroke="#d2dbe7"/><text x="606.0" y="328" font-size="13" text-anchor="middle">0</text>
+<path d="M684.0 132 V309" stroke="#d2dbe7"/><text x="684.0" y="328" font-size="13" text-anchor="middle">200</text>
+<path d="M762.0 132 V309" stroke="#d2dbe7"/><text x="762.0" y="328" font-size="13" text-anchor="middle">400</text>
+<path d="M840.0 132 V309" stroke="#d2dbe7"/><text x="840.0" y="328" font-size="13" text-anchor="middle">600</text>
+<text x="480" y="163" font-size="15">Vortex</text><rect x="606" y="143" width="5.655381456017494" height="30" rx="2" fill="#6043bc"/><path d="M611.4168273694813 158H615.2584919184446 M611.4168273694813 152v12 M615.2584919184446 152v12" stroke="#13253b" stroke-width="1.5"/><text x="625.2584919184446" y="163" font-size="15" font-weight="600">14.5</text>
+<text x="480" y="222" font-size="15">Parquet plain</text><rect x="606" y="202" width="57.8271958976984" height="30" rx="2" fill="#14786f"/><path d="M660.5303950086236 217H663.9202542081475 M660.5303950086236 211v12 M663.9202542081475 211v12" stroke="#13253b" stroke-width="1.5"/><text x="673.9202542081475" y="222" font-size="15" font-weight="600">148.3</text>
+<text x="480" y="281" font-size="15">Parquet Zstd</text><rect x="606" y="261" width="103.19400001317264" height="30" rx="2" fill="#14786f"/><path d="M704.2837908901274 276H709.4136983565986 M704.2837908901274 270v12 M709.4136983565986 270v12" stroke="#13253b" stroke-width="1.5"/><text x="719.4136983565986" y="281" font-size="15" font-weight="600">264.6</text>
+<text x="30" y="370" font-size="14">Apple M3 Max · local FineWeb byte spans · 300 optimizer steps per trial · excludes model compute</text></g></svg>
