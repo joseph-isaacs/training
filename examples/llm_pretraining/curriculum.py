@@ -22,6 +22,7 @@ SEED = 1234
 RUNS = [(name, 1) for name in ("vortex", "parquet", "plain", "lancedb", "mds", "mmap")]
 RUNS += [(name, INTERVAL) for name in ("vortex", "parquet", "plain", "prepacked")]
 BATCHED_CONTROLS = [(name, INTERVAL) for name in ("lancedb", "mds", "mmap")]
+SMALL_READS = [(name, 1) for name in ("vortex-splits", "plain", "parquet")]
 
 
 @torch.no_grad()
@@ -53,11 +54,11 @@ def round_trip(packed, path):
     return tensor, perf_counter() - start
 
 
-def train(root, name, window, index, tmp):
+def train(root, name, window, index, tmp, cache_mib=8):
     model = make_model("tiny", 256, max(CONTEXTS), seed=SEED)
     optimizer = torch.optim.AdamW(model.parameters(), lr=0.001)
     validation = torch.tensor(index["validation"], dtype=torch.long)
-    dataset = CurriculumDataset(open_loader(root, name), index["quality"], index["strata"], SEED)
+    dataset = CurriculumDataset(open_loader(root, name, cache_mib), index["quality"], index["strata"], SEED)
     digest = hashlib.sha256()
     losses = validate(model, validation)
     initial = losses.tolist()
@@ -98,6 +99,7 @@ def train(root, name, window, index, tmp):
         )
     return dict(
         loader=name,
+        cache_mib=cache_mib,
         window=window,
         sha256=digest.hexdigest(),
         stages=stages,
@@ -107,10 +109,10 @@ def train(root, name, window, index, tmp):
     )
 
 
-def report(results):
+def report(results, runs):
     print("loader window  load ms/step  input ktok/s  training ktok/s")
     steps = INTERVAL * len(CONTEXTS)
-    for name, window in RUNS + BATCHED_CONTROLS:
+    for name, window in runs:
         trials = [r for r in results if (r["loader"], r["window"]) == (name, window)]
         if not trials:
             continue
@@ -131,8 +133,24 @@ def main():
     parser.add_argument("--source", help="Prepare a fresh dataset from a FineWeb Vortex or Parquet shard")
     parser.add_argument("--rows", type=int, default=262144)
     parser.add_argument("--repeats", type=int, default=3)
+    suites = parser.add_mutually_exclusive_group()
+    suites.add_argument(
+        "--small-reads",
+        dest="runs",
+        action="store_const",
+        const=SMALL_READS,
+        help="Compare one-step Vortex split reads with both Parquet codecs",
+    )
+    suites.add_argument(
+        "--batched-controls",
+        dest="runs",
+        action="store_const",
+        const=BATCHED_CONTROLS,
+        help="Run the extra 100-step LanceDB, MDS and mmap comparisons",
+    )
+    parser.set_defaults(runs=RUNS)
     parser.add_argument(
-        "--batched-controls", action="store_true", help="Run the extra 100-step LanceDB, MDS and mmap comparisons"
+        "--cache-mib", type=int, default=8, help="Cache budget for decoded Parquet groups and Vortex split views"
     )
     parser.add_argument("--output", type=Path, default=Path("curriculum.jsonl"))
     args = parser.parse_args()
@@ -144,16 +162,16 @@ def main():
     results = []
     with tempfile.TemporaryDirectory() as tmp, args.output.open("x") as out:
         for repeat in range(args.repeats):
-            order = (BATCHED_CONTROLS if args.batched_controls else RUNS).copy()
+            order = args.runs.copy()
             random.Random(SEED + repeat).shuffle(order)
             for name, window in order:
-                result = train(args.root, name, window, index, Path(tmp))
+                result = train(args.root, name, window, index, Path(tmp), args.cache_mib)
                 if results and result["sha256"] != results[0]["sha256"]:
                     raise RuntimeError(f"Batch mismatch for {name} at window {window}")
                 results.append(result)
                 print(json.dumps(dict(repeat=repeat, **result)), file=out, flush=True)
                 print(repeat, name, window, result["load_s"], result["train_s"], flush=True)
-            report(results)
+            report(results, args.runs)
 
 
 if __name__ == "__main__":

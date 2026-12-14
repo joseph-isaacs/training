@@ -89,10 +89,39 @@ class VortexLoader:
         return list_values(self.file.to_arrow(["tokens"], indices=indices).read_all())[inverse]
 
 
+class VortexSplitLoader:
+    """Gather small batches from lazily opened, memory-mapped token splits."""
+
+    def __init__(self, path, cache_mib=8):
+        self.file = vx.open(str(path), memory_map=True)
+        self.splits = self.file.splits()
+        self.ends = np.array([end for _, end in self.splits])
+        scan = self.file.to_repeated_scan(vx.expr.column("tokens"))
+        largest = max(end - start for start, end in self.splits) * SPAN
+
+        @lru_cache(maxsize=(cache_mib << 20) // largest)
+        def read(bounds):
+            # The prepared corpus has non-null, fixed-size lists of uint8.
+            column = scan.execute(row_range=bounds).read_all().to_arrow_array()
+            values = column.values.to_numpy()
+            start = column.offset * SPAN
+            return values[start : start + len(column) * SPAN].reshape(-1, SPAN)
+
+        self.read = read
+
+    def __call__(self, ids):
+        result = np.empty((len(ids), SPAN), dtype=np.uint8)
+        parts = self.ends.searchsorted(ids, side="right").tolist()
+        for row, (part, index) in enumerate(zip(parts, ids.tolist())):
+            bounds = self.splits[part]
+            result[row] = self.read(bounds)[index - bounds[0]]
+        return result
+
+
 class ParquetLoader:
-    def __init__(self, path):
+    def __init__(self, path, cache_mib=8):
         self.file = pq.ParquetFile(path, memory_map=True)
-        self.read = lru_cache(maxsize=512)(self._read)
+        self.read = lru_cache(maxsize=(cache_mib << 20) // (GROUP * SPAN))(self._read)
 
     def _read(self, group):
         data = self.file.read_row_group(group, columns=["tokens"], use_threads=False)
@@ -112,13 +141,15 @@ class ParquetLoader:
         return result
 
 
-def open_loader(root, name):
+def open_loader(root, name, cache_mib=8):
+    if name == "vortex-splits":
+        return VortexSplitLoader(root / "tokens.vortex", cache_mib)
     if name == "vortex":
         return VortexLoader(root / "tokens.vortex")
     if name in ("parquet", "prepacked"):
-        return ParquetLoader(root / "zstd.parquet")
+        return ParquetLoader(root / "zstd.parquet", cache_mib)
     if name == "plain":
-        return ParquetLoader(root / "none.parquet")
+        return ParquetLoader(root / "none.parquet", cache_mib)
     if name == "lancedb":
         table = lancedb.connect(str(root / "db")).open_table("tokens")
         return lambda ids: list_values(table.take_offsets(ids.tolist(), preserve_order=True).to_arrow())

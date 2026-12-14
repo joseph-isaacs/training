@@ -1,5 +1,56 @@
 # Changing the training mixture every 100 steps
 
+## One step at a time with a prepared scan
+
+For eight random spans per step, use `VortexSplitLoader`. It prepares the
+token projection once. When the sampler requests a row, the loader finds
+the corresponding split and opens a NumPy view of its values on first
+use. It copies just the requested rows into the output in draw order,
+including duplicates. This avoids sorting IDs, converting an index array
+through Python and Arrow, and planning an indexed scan on every step.
+The sampling policy still changes every 100 steps. No future batch is
+requested.
+
+| Cache per loader | Vortex split views | Plain Parquet | Zstd Parquet |
+|---|---:|---:|---:|
+| 8 MiB | 266.7 | 348.1 | 452.1 |
+| 32 MiB | 100.6 | 314.7 | 425.1 |
+
+With 8 MiB of cache, Vortex loaded one step **1.31× faster than plain
+Parquet** and **1.70× faster than Zstd Parquet**. Median training
+throughput was similar at 48,921, 48,618 and 47,978 input tokens/s
+respectively on the M3 Max.
+
+Numbers are median **input microseconds per step** across three shuffled
+trials of 300 optimizer steps, including cache misses. The benchmark
+excludes initial file open and scan preparation for this loader.
+All 18 trials matched the original input hash and validation losses.
+[Raw one-step measurements](small-read-results.jsonl)
+
+Each Vortex split here contains 8,192 rows (1 MiB of uncompressed
+uint8 values). A cache hit reuses the view over the mapped data.
+Each Parquet group contains 128 rows (16 KiB decoded). With an 8 MiB
+budget, the two LRU caches hold eight split views and 512 decoded row
+groups respectively. The 32 MiB comparison lets each cache hold the
+whole token payload, with just 32 distinct Vortex splits versus 2,048
+Parquet groups to visit. These budgets cover logical token bytes,
+excluding Python objects, file metadata and the OS page cache.
+
+This is a comparison of two local loaders with different layouts.
+With compressed Vortex values, a miss could require decoding an entire
+split. For larger windows the original indexed scan can fetch the
+requested rows in one call.
+
+After preparing the dataset with the commands below, reproduce the
+one-step comparison with
+
+```bash
+python curriculum.py ./corpus --small-reads --cache-mib 8 --repeats 3 --output small-8.jsonl
+python curriculum.py ./corpus --small-reads --cache-mib 32 --repeats 3 --output small-32.jsonl
+```
+
+## Original indexed scan
+
 **The fetch window changed the winner.** For one step at a time, plain
 Parquet took 355 µs versus 525 µs for Vortex. With one fetch per 100-step
 policy, Vortex took 14.5 µs per step, **10.2× faster** than plain Parquet
@@ -87,8 +138,11 @@ batches = (
 assert batches.shape == (100, 4, 256)
 ```
 
+For one step per request, substitute `VortexSplitLoader` for `VortexLoader`
+and set `steps=1`. Both classes live in `curriculum_loaders.py`.
+
 This API lives in the example. Every backend filters the same in-memory
-metadata index and samples with replacement. Vortex reads the sorted,
+metadata index and samples with replacement. The indexed Vortex loader reads the sorted,
 unique row IDs with a single indexed scan and restores draw order and
 duplicates. A window of 100 amortizes one request over 800 spans without
 looking past the next policy change.

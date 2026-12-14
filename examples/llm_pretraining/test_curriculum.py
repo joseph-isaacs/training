@@ -5,7 +5,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 import torch
-from curriculum import BATCHED_CONTROLS, RUNS, policy, round_trip
+from curriculum import BATCHED_CONTROLS, RUNS, SMALL_READS, policy, round_trip
 from curriculum_loaders import SPAN, CurriculumDataset, open_loader, prepare
 
 import vortex as vx
@@ -33,7 +33,7 @@ def corpus(tmp_path_factory, request):
         return data, dict(index)
 
 
-@pytest.mark.parametrize("name", sorted({name for name, _ in RUNS}))
+@pytest.mark.parametrize("name", sorted({name for name, _ in RUNS + SMALL_READS}))
 def test_duplicates_across_groups_and_partial_tail(corpus, name):
     root, index = corpus
     got = open_loader(root, name)(np.array([300, 10, 132, 10, 0]))
@@ -42,7 +42,7 @@ def test_duplicates_across_groups_and_partial_tail(corpus, name):
     assert bytes(index["validation"][1, 0, :4]) == b"0001"
 
 
-@pytest.mark.parametrize("name,window", RUNS + BATCHED_CONTROLS)
+@pytest.mark.parametrize("name,window", RUNS + BATCHED_CONTROLS + [("vortex-splits", 1)])
 def test_identical_batches_across_windows(corpus, tmp_path, name, window):
     root, index = corpus
 
@@ -79,3 +79,17 @@ def test_policy_responds_to_validation_loss():
     assert weights[1] > weights[0]
     assert threshold == pytest.approx(0.91)
     assert context == 256
+
+
+def test_split_loader_crosses_boundaries_and_evicts(tmp_path):
+    rows = 2 * 8192 + 13
+    values = np.random.default_rng(43).integers(256, size=(rows, SPAN), dtype=np.uint8)
+    tokens = pa.FixedSizeListArray.from_arrays(pa.array(values.ravel()), SPAN)
+    vx.io.write(pa.table({"tokens": tokens}), str(tmp_path / "tokens.vortex"))
+    loader = open_loader(tmp_path, "vortex-splits", cache_mib=1)
+    assert loader.read.cache_info().currsize == 0
+    edge = loader.splits[0][1]
+    ids = np.array([edge, edge - 1, rows - 1, edge, 0, rows - 1])
+    np.testing.assert_array_equal(loader(ids), values[ids])
+    assert loader.read.cache_info().currsize == 1
+    np.testing.assert_array_equal(loader(ids[::-1]), values[ids[::-1]])
